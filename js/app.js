@@ -306,11 +306,8 @@ const state = {
   checklistLoaded: false,
   selectedDay: "all",
   tab: "overview",
-  homeLoadError: null,
-  legacyTripError: null,
   legacyTripDeleted: false,
   syncError: null,
-  diagnostics: null,
 };
 
 let db = null;
@@ -365,24 +362,18 @@ function toast(msg, kind = "") {
   toast._timer = setTimeout(() => { t.hidden = true; }, kind === "error" ? 6500 : 3200);
 }
 
-// ---------- 錯誤診斷：唔再淨係「請再試」 ----------
+// ---------- 錯誤訊息（簡短提示） ----------
 function errorCode(err) {
   return String(err?.code || err?.name || "").toLowerCase();
-}
-function firebaseConsoleUrl() {
-  const projectId = firebaseConfig.projectId;
-  return projectId && !projectId.includes("YOUR_")
-    ? `https://console.firebase.google.com/project/${encodeURIComponent(projectId)}/firestore/rules`
-    : "https://console.firebase.google.com/";
 }
 function describeError(err, context = "儲存") {
   const code = errorCode(err);
   const step = err?.step ? `（失敗步驟：${err.step}）` : "";
   if (code.includes("permission-denied") || code.includes("permission_denied")) {
     return {
-      code, kind: "rules",
-      title: `${context}被 Firebase 拒絕${step}`,
-      message: "最常見原因係最新版 firestore.rules 未喺 Firebase Console 發布，舊規則唔准建立新旅程／新資料。你填嘅內容仲喺度，發布規則後㩒返儲存就得，唔使重新填。",
+      code, kind: "permission",
+      title: `${context}失敗${step}`,
+      message: "冇權限做呢個操作。請確認你係呢個旅程嘅成員，或者重新登入再試；填好嘅內容會保留。",
     };
   }
   if (code.includes("unauthenticated") || code.includes("auth/")) {
@@ -446,25 +437,6 @@ function describeError(err, context = "儲存") {
       (code ? `（錯誤代碼：${code}）` : ""),
   };
 }
-function rulesFixSteps() {
-  const box = el("div", "rules-fix");
-  box.append(el("strong", null, "點樣發布最新規則（做一次就得）："));
-  const steps = el("ol", "rules-steps");
-  for (const text of [
-    "開 Firebase Console，入啱你嘅 project",
-    "左邊揀 Firestore Database → Rules 分頁",
-    "將最新版 firestore.rules 成份貼上，取代舊內容",
-    "㩒 Publish，等幾秒",
-    "返嚟呢度再㩒儲存（唔使重新填）",
-  ]) steps.append(el("li", null, text));
-  box.append(steps);
-  const link = el("a", "btn btn-small btn-primary", "開 Firebase Rules 頁");
-  link.href = firebaseConsoleUrl();
-  link.target = "_blank";
-  link.rel = "noopener";
-  box.append(link);
-  return box;
-}
 function renderErrorPanel(err, context = "儲存", extraMessage = "") {
   const info = typeof err === "string"
     ? { kind: "invalid", title: context, message: err }
@@ -474,14 +446,11 @@ function renderErrorPanel(err, context = "儲存", extraMessage = "") {
   panel.append(el("strong", "error-panel-title", info.title));
   panel.append(el("p", null, info.message));
   if (extraMessage) panel.append(el("p", null, extraMessage));
-  if (info.kind === "rules") panel.append(rulesFixSteps());
   return panel;
 }
 function showErrorToast(err, context = "儲存") {
   const info = describeError(err, context);
-  toast(info.kind === "rules"
-    ? `${info.title}：多數係 firestore.rules 未發布，詳情睇頁面提示`
-    : `${info.title}，內容已保留，可以再試`, "error");
+  toast(`${info.title}，內容已保留，可以再試`, "error");
   return info;
 }
 function clearFormError(form) {
@@ -782,14 +751,14 @@ const THEME_CLASS = {
   candy: "theme-candy", mint: "theme-mint", lavender: "theme-lavender",
 };
 function themeClass(trip) {
-  return THEME_CLASS[trip?.coverTheme] || "theme-candy";
+  return THEME_CLASS[trip?.coverTheme] || "theme-sky";
 }
 
 function renderHero() {
   const hero = $("#hero");
   hero.replaceChildren();
   const isTrip = state.view === "trip" && state.trip;
-  hero.className = "hero " + (isTrip ? themeClass(state.trip) : "theme-candy");
+  hero.className = "hero " + (isTrip ? themeClass(state.trip) : "theme-sky");
   hero.append(heroDecorations());
   if (isTrip && state.trip.coverImage) {
     const img = document.createElement("img");
@@ -957,56 +926,6 @@ function tripCard(trip) {
   return card;
 }
 
-function renderDiagnosticsCard() {
-  const card = el("article", "card diagnostics-card");
-  card.append(el("p", "eyebrow", "DIAGNOSTICS"));
-  card.append(el("h2", null, "連線同權限檢查"));
-  const lines = [
-    `模式：${state.mode === "demo" ? "示範模式（本機資料）" : "正式模式（Firebase 同步）"}`,
-    `登入帳戶：${state.user?.email || state.user?.displayName || "未登入"}${state.isGlobalAdmin ? "（全域管理員）" : ""}`,
-    `已載入旅程：${state.trips.length} 個`,
-  ];
-  for (const line of lines) card.append(el("p", "diagnostics-line", line));
-  const result = el("div", "diagnostics-result");
-  result.setAttribute("aria-live", "polite");
-  if (state.diagnostics) {
-    result.append(state.diagnostics.ok
-      ? el("p", "diagnostics-ok", state.diagnostics.message)
-      : renderErrorPanel(state.diagnostics.error, "權限檢查"));
-  }
-  const btn = el("button", "btn btn-small", "檢查 Firestore 規則");
-  btn.type = "button";
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    btn.textContent = "檢查緊…";
-    result.replaceChildren(el("p", "muted", "檢查緊讀取權限…"));
-    try {
-      if (state.mode === "demo") {
-        state.diagnostics = { ok: true, message: "示範模式正常：資料存喺本機，唔需要 Firebase 規則。" };
-      } else {
-        await fb.getDoc(fb.doc(db, "userTrips", state.user.uid));
-        if (state.isGlobalAdmin) {
-          await fb.getDoc(fb.doc(db, "trips", LEGACY_TRIP_ID));
-        }
-        state.diagnostics = {
-          ok: true,
-          message: "讀取權限正常。如果建立旅程仍然失敗，請影低錯誤訊息俾管理員。",
-        };
-      }
-      result.replaceChildren(el("p", "diagnostics-ok", state.diagnostics.message));
-    } catch (err) {
-      state.diagnostics = { ok: false, error: err };
-      result.replaceChildren(renderErrorPanel(err, "權限檢查",
-        "呢個檢查只係讀取你自己嘅旅程清單，唔會改任何資料。"));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "再檢查一次";
-    }
-  });
-  card.append(btn, result);
-  return card;
-}
-
 function renderHome() {
   state.view = "home";
   state.trip = null;
@@ -1034,41 +953,7 @@ function renderHome() {
   head.append(createBtn);
   app.append(head);
 
-  const osakaMissing = state.mode === "firebase" && state.isGlobalAdmin &&
-    !state.legacyTripDeleted &&
-    !state.trips.some((t) => t.id === LEGACY_TRIP_ID);
-  if (state.homeLoadError || state.legacyTripError || osakaMissing) {
-    const diag = el("article", "card diagnosis-card");
-    diag.append(el("p", "eyebrow", "NEEDS ATTENTION"));
-    diag.append(el("h2", null, osakaMissing
-      ? "大阪旅程未出現喺首頁" : "旅程清單載入有問題"));
-    diag.append(el("p", null, osakaMissing
-      ? "你係管理員，舊大阪旅程應該會自動出現。未出現通常代表最新版 firestore.rules 未發布，或者舊旅程 metadata 未建立到。唔好重複建立大阪旅程，先跟下面步驟發布規則，再重新整理。"
-      : "有啲旅程資料讀唔到。下面係最可能原因同修復步驟；已載入嘅旅程仍然可以照用。"));
-    const err = state.legacyTripError || state.homeLoadError;
-    if (err) diag.append(renderErrorPanel(err, "載入旅程"));
-    else if (osakaMissing) diag.append(rulesFixSteps());
-    const actions = el("div", "gate-actions");
-    if (osakaMissing) {
-      const openOsaka = el("button", "btn btn-primary", "直接打開大阪旅程");
-      openOsaka.type = "button";
-      openOsaka.addEventListener("click", () => openTrip(LEGACY_TRIP_ID));
-      actions.append(openOsaka);
-    }
-    const retry = el("button", "btn", "重新載入旅程");
-    retry.type = "button";
-    retry.addEventListener("click", async () => {
-      retry.disabled = true;
-      retry.textContent = "載入緊…";
-      await loadMyTrips();
-      renderHome();
-    });
-    actions.append(retry);
-    diag.append(actions);
-    app.append(diag);
-  }
-
-  if (state.trips.length === 0 && !osakaMissing && !state.homeLoadError) {
+  if (state.trips.length === 0) {
     app.append(emptyState("rabbit",
       "未有旅程。㩒「新增旅程」開第一本手帳，或者用朋友俾嘅連結＋邀請碼加入。"));
   }
@@ -1143,7 +1028,7 @@ function renderHome() {
     } catch (err) {
       error.replaceChildren(renderErrorPanel(err, "加入旅程",
         errorCode(err).includes("permission")
-          ? "亦有可能係邀請碼唔啱。先核對邀請碼；如果肯定啱，就係規則未發布。"
+          ? "亦有可能係邀請碼唔啱，請先核對邀請碼。"
           : "請同朋友核對旅程連結同邀請碼。"));
       error.hidden = false;
       joinBtn.disabled = false;
@@ -1152,7 +1037,6 @@ function renderHome() {
   });
   joinCard.append(form);
   app.append(joinCard);
-  app.append(renderDiagnosticsCard());
 }
 
 // ---------- Gate 畫面 ----------
@@ -1277,7 +1161,7 @@ function joinGate(tripId, message = "") {
       } catch (err) {
         error.replaceChildren(renderErrorPanel(err, "加入旅程",
           errorCode(err).includes("permission")
-            ? "亦有可能係邀請碼唔啱，或者旅程擁有人未設定邀請碼。先核對邀請碼；肯定啱嘅話，就叫擁有人檢查 firestore.rules 有冇發布最新版。"
+            ? "亦有可能係邀請碼唔啱，或者旅程擁有人未設定邀請碼。請先核對邀請碼。"
             : "請核對邀請碼，或者叫擁有人喺旅程「成員」頁產生新碼俾你。"));
         error.hidden = false;
         joinBtn.disabled = false;
@@ -1297,11 +1181,11 @@ function renderTripBody() {
   $("#gate").hidden = true;
   app.replaceChildren();
   if (state.syncError) {
-    const banner = el("article", "card diagnosis-card");
-    banner.append(el("p", "eyebrow", "SYNC PROBLEM"));
-    banner.append(el("h2", null, `${state.syncError.label}同步有問題`));
-    banner.append(renderErrorPanel(state.syncError.err, state.syncError.label + "同步"));
-    const dismiss = el("button", "btn btn-small", "知道，收起提示");
+    console.warn("[sync]", state.syncError.label, state.syncError.err);
+    const banner = el("div", "sync-banner");
+    banner.setAttribute("role", "status");
+    banner.append(el("span", null, `${state.syncError.label}暫時同步唔到，稍後會再試。`));
+    const dismiss = el("button", "btn btn-small", "收起");
     dismiss.type = "button";
     dismiss.addEventListener("click", () => {
       state.syncError = null;
@@ -2181,7 +2065,6 @@ function renderMembers(app) {
     danger.append(delBtn);
     app.append(danger);
   }
-  app.append(renderDiagnosticsCard());
 }
 
 
@@ -2335,15 +2218,15 @@ const tripDialogState = {
 };
 const COVER_IMAGE_MAX_CHARS = 680000;
 const DESTINATION_PRESETS = [
-  { destination: "大阪", mascot: "cat", country: "日本", destinationEn: "OSAKA · JAPAN", currency: "JPY", theme: "sakura", symbol: "櫻" },
+  { destination: "大阪", mascot: "cat", country: "日本", destinationEn: "OSAKA · JAPAN", currency: "JPY", theme: "sky", symbol: "櫻" },
   { destination: "東京", mascot: "rabbit", country: "日本", destinationEn: "TOKYO · JAPAN", currency: "JPY", theme: "lavender", symbol: "東" },
   { destination: "京都", mascot: "panda", country: "日本", destinationEn: "KYOTO · JAPAN", currency: "JPY", theme: "matcha", symbol: "京" },
   { destination: "北海道", mascot: "penguin", country: "日本", destinationEn: "HOKKAIDO · JAPAN", currency: "JPY", theme: "sky", symbol: "雪" },
   { destination: "沖繩", mascot: "frog", country: "日本", destinationEn: "OKINAWA · JAPAN", currency: "JPY", theme: "sky", symbol: "海" },
-  { destination: "台北", mascot: "bear", country: "台灣", destinationEn: "TAIPEI · TAIWAN", currency: "TWD", theme: "candy", symbol: "台" },
+  { destination: "台北", mascot: "bear", country: "台灣", destinationEn: "TAIPEI · TAIWAN", currency: "TWD", theme: "sky", symbol: "台" },
   { destination: "台中", mascot: "bear", country: "台灣", destinationEn: "TAICHUNG · TAIWAN", currency: "TWD", theme: "mustard", symbol: "中" },
   { destination: "高雄", mascot: "frog", country: "台灣", destinationEn: "KAOHSIUNG · TAIWAN", currency: "TWD", theme: "sky", symbol: "高" },
-  { destination: "首爾", mascot: "rabbit", country: "韓國", destinationEn: "SEOUL · KOREA", currency: "KRW", theme: "candy", symbol: "首" },
+  { destination: "首爾", mascot: "rabbit", country: "韓國", destinationEn: "SEOUL · KOREA", currency: "KRW", theme: "lavender", symbol: "首" },
   { destination: "釜山", mascot: "penguin", country: "韓國", destinationEn: "BUSAN · KOREA", currency: "KRW", theme: "sky", symbol: "釜" },
   { destination: "曼谷", mascot: "frog", country: "泰國", destinationEn: "BANGKOK · THAILAND", currency: "THB", theme: "mustard", symbol: "曼" },
   { destination: "清邁", mascot: "panda", country: "泰國", destinationEn: "CHIANG MAI · THAILAND", currency: "THB", theme: "matcha", symbol: "清" },
@@ -2352,7 +2235,7 @@ const DESTINATION_PRESETS = [
   { destination: "上海", mascot: "panda", country: "中國", destinationEn: "SHANGHAI · CHINA", currency: "CNY", theme: "indigo", symbol: "滬" },
   { destination: "北京", mascot: "panda", country: "中國", destinationEn: "BEIJING · CHINA", currency: "CNY", theme: "wine", symbol: "京" },
   { destination: "倫敦", mascot: "bear", country: "英國", destinationEn: "LONDON · UK", currency: "GBP", theme: "indigo", symbol: "倫" },
-  { destination: "巴黎", mascot: "rabbit", country: "法國", destinationEn: "PARIS · FRANCE", currency: "EUR", theme: "sakura", symbol: "巴" },
+  { destination: "巴黎", mascot: "rabbit", country: "法國", destinationEn: "PARIS · FRANCE", currency: "EUR", theme: "lavender", symbol: "巴" },
   { destination: "悉尼", mascot: "penguin", country: "澳洲", destinationEn: "SYDNEY · AUSTRALIA", currency: "AUD", theme: "sky", symbol: "悉" },
   { destination: "紐約", mascot: "cat", country: "美國", destinationEn: "NEW YORK · USA", currency: "USD", theme: "indigo", symbol: "紐" },
 ];
@@ -2620,7 +2503,7 @@ function openTripDialog(existing = null) {
   form.startDate.value = existing?.startDate || defaultStart;
   form.endDate.value = existing?.endDate || addDaysIso(defaultStart, 4);
   fillSelect(form.defaultCurrency, CURRENCIES, existing?.defaultCurrency || "JPY");
-  fillSelect(form.coverTheme, COVER_THEMES, existing?.coverTheme || "candy");
+  fillSelect(form.coverTheme, COVER_THEMES, existing?.coverTheme || "sky");
   form.symbol.value = existing?.symbol || "";
   buildMascotPicker(existing ? defaultMascotFor(existing) : "cat");
   const coverInput = $("#cover-image-input");
@@ -3258,19 +3141,13 @@ async function openTrip(tripId) {
       return;
     }
     if (tripId === LEGACY_TRIP_ID && state.isGlobalAdmin) {
-      // 管理員開大阪但讀唔到：幾乎肯定係規則未發布，唔好叫佢入邀請碼
+      console.warn("[legacy-trip] open failed", openError);
       showGate((card) => {
-        card.append(el("p", "eyebrow", "NEEDS ATTENTION"));
+        card.append(el("p", "eyebrow", "OSAKA TRIP"));
         card.append(el("h2", null, "大阪旅程暫時開唔到"));
-        card.append(el("p", null,
-          "你係管理員，唔需要邀請碼。開唔到通常係最新版 firestore.rules 未發布，舊大阪資料仲喺度，唔好重複建立。"));
-        if (openError || state.legacyTripError) {
-          card.append(renderErrorPanel(openError || state.legacyTripError, "打開大阪旅程"));
-        } else {
-          card.append(rulesFixSteps());
-        }
+        card.append(el("p", null, "稍後再試，或者先返去睇其他旅程。"));
         const actions = el("div", "gate-actions");
-        const retry = el("button", "btn btn-primary", "發布後再試");
+        const retry = el("button", "btn btn-primary", "再試一次");
         retry.type = "button";
         retry.addEventListener("click", async () => {
           retry.disabled = true;
@@ -3406,7 +3283,6 @@ async function ensureLegacyOsakaTrip() {
   // 舊版只有 trips/osaka2027 底下嘅子集合，冇 metadata doc。
   // 全域管理員登入時自動建立 metadata，舊成員／行程／記帳原封不動。
   if (!state.isGlobalAdmin || state.legacyTripDeleted) return;
-  state.legacyTripError = null;
   try {
     const ref = fb.doc(db, "trips", LEGACY_TRIP_ID);
     const snap = await fb.getDoc(ref);
@@ -3418,7 +3294,7 @@ async function ensureLegacyOsakaTrip() {
       });
     }
   } catch (err) {
-    state.legacyTripError = err;
+    console.warn("[legacy-trip] ensure failed, continuing", err);
   }
 }
 
@@ -3436,16 +3312,22 @@ async function rememberMyTrip(tripId) {
 }
 
 async function loadMyTrips() {
+  // 首頁清單要「讀到幾多顯示幾多」：任何一步失敗都只記 console，
+  // 唔好因為一個已刪除旅程嘅舊 ID、或者 collectionGroup 查詢被拒，
+  // 就成個首頁彈錯誤卡。已刪除／冇權限嘅舊 ID 靜靜清走。
   const tripIds = new Set();
-  const loadErrors = [];
   try {
     const ownSnap = await fb.getDoc(fb.doc(db, "userTrips", state.user.uid));
     if (ownSnap.exists()) {
       const own = ownSnap.data();
       state.legacyTripDeleted = !!own.deletedLegacyTrip;
-      for (const id of own.tripIds || []) tripIds.add(id);
+      for (const id of own.tripIds || []) {
+        if (typeof id === "string" && id) tripIds.add(id);
+      }
     }
-  } catch (err) { loadErrors.push(err); }
+  } catch (err) {
+    console.warn("[loadMyTrips] userTrips read failed, falling back", err);
+  }
   const queries = [
     fb.query(fb.collectionGroup(db, "members"),
       fb.where("uid", "==", state.user.uid)),
@@ -3459,9 +3341,12 @@ async function loadMyTrips() {
         const tripId = docSnap.ref.parent.parent?.id;
         if (tripId) tripIds.add(tripId);
       }
-    } catch (err) { loadErrors.push(err); }
+    } catch (err) {
+      // collectionGroup 可能因規則／索引被拒：用返 userTrips 清單就得
+      console.warn("[loadMyTrips] members query failed, using userTrips list", err);
+    }
   }
-  if (state.isGlobalAdmin) {
+  if (state.isGlobalAdmin && !state.legacyTripDeleted) {
     await ensureLegacyOsakaTrip();
     tripIds.add(LEGACY_TRIP_ID);
   }
@@ -3471,19 +3356,12 @@ async function loadMyTrips() {
     try {
       const snap = await fb.getDoc(fb.doc(db, "trips", tripId));
       if (snap.exists()) trips.push({ id: tripId, ...snap.data() });
-      else staleIds.push(tripId); // 旅程已刪除：清走舊 ID，唔出幽靈卡
+      else if (tripId !== LEGACY_TRIP_ID) staleIds.push(tripId);
     } catch (err) {
-      // 旅程俾擁有人刪咗之後，其他成員讀 metadata 會 permission-denied
-      // （成員紀錄同旅程 doc 都冇晒）。呢個唔係規則未發布，
-      // 當舊 ID 清理，唔好彈診斷卡嚇人。舊大阪旅程管理員除外：
-      // 嗰度 permission-denied 真係可能係規則問題，要保留提示。
-      const legacyRulesCase = tripId === LEGACY_TRIP_ID &&
-        state.isGlobalAdmin && !state.legacyTripDeleted;
-      if (errorCode(err).includes("permission") && !legacyRulesCase) {
-        staleIds.push(tripId);
-      } else {
-        loadErrors.push(err);
-      }
+      // 已刪除旅程／已被移除成員：permission-denied 或 not-found 都當舊 ID。
+      // 舊大阪旅程唔清走 ID（可能只係暫時讀唔到），靜靜跳過顯示。
+      console.warn("[loadMyTrips] trip unreadable, skipping", tripId, err);
+      if (tripId !== LEGACY_TRIP_ID) staleIds.push(tripId);
     }
   }
   if (staleIds.length > 0) {
@@ -3491,10 +3369,10 @@ async function loadMyTrips() {
       await fb.setDoc(fb.doc(db, "userTrips", state.user.uid), {
         tripIds: fb.arrayRemove(...staleIds), updatedAt: Date.now(),
       }, { merge: true });
-    } catch { /* 清理失敗唔影響顯示，下次載入再清 */ }
+    } catch (err) {
+      console.warn("[loadMyTrips] stale ID cleanup failed", err);
+    }
   }
-  state.homeLoadError = loadErrors.find(
-    (err) => errorCode(err).includes("permission")) || loadErrors[0] || null;
   state.trips = trips;
   return trips;
 }

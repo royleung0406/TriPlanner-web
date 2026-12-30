@@ -30,9 +30,9 @@ export const PLACE_CATEGORIES = ["景點", "美食", "購物", "住宿", "自然
 export const PLACE_PRIORITIES = ["必去", "想去", "有時間先去"];
 export const CHECKLIST_CATEGORIES = ["出發前", "證件", "行李", "其他"];
 export const COVER_THEMES = [
+  { id: "sky", label: "天空藍" },
   { id: "candy", label: "糖果粉" },
   { id: "sakura", label: "櫻花粉" },
-  { id: "sky", label: "天空藍" },
   { id: "mint", label: "薄荷綠" },
   { id: "matcha", label: "抹茶綠" },
   { id: "mustard", label: "奶油黃" },
@@ -51,7 +51,7 @@ export const OSAKA_TRIP_META = {
   startDate: "2027-03-20",
   endDate: "2027-03-27",
   defaultCurrency: "JPY",
-  coverTheme: "sakura",
+  coverTheme: "sky",
   coverMascot: "cat",
   symbol: "櫻",
   archived: false,
