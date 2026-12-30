@@ -360,6 +360,7 @@ function toast(msg, kind = "") {
   t.classList.add("toast-pop");
   clearTimeout(toast._timer);
   toast._timer = setTimeout(() => { t.hidden = true; }, kind === "error" ? 6500 : 3200);
+  t.onclick = () => { clearTimeout(toast._timer); t.hidden = true; };
 }
 
 // ---------- 錯誤訊息（簡短提示） ----------

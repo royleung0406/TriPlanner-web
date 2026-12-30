@@ -1,5 +1,8 @@
 /* 旅行手帳 — 水彩旅行日誌風
    奶油象牙底、深酒紅 hero、襯線標題、英文眉題、虛線票根卡 */
+/* hidden 屬性要贏過任何 display 設定（例如 .toast 嘅 display:flex），
+   否則 toast 計時完咗 set hidden=true 都唔會消失 */
+[hidden] { display: none !important; }
 :root {
   --bg: #faf6ee;
   --paper: #fffdf7;
