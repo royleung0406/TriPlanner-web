@@ -363,6 +363,82 @@ function toast(msg, kind = "") {
   t.onclick = () => { clearTimeout(toast._timer); t.hidden = true; };
 }
 
+// ---------- App 自己嘅確認彈窗（唔用瀏覽器原生 confirm） ----------
+// 原生確認框會俾瀏覽器自動化自動取消，令刪除靜默失敗；
+// 改用 <dialog> modal，㩒邊個掣完全由 app 控制。
+let confirmDialogQueue = Promise.resolve();
+function confirmDialog(message, options = {}) {
+  const run = () => new Promise((resolve) => {
+    const dialog = $("#confirm-dialog");
+    const titleEl = $("#confirm-dialog-title");
+    const messageEl = $("#confirm-dialog-message");
+    const mascotEl = $("#confirm-dialog-mascot");
+    const cancelBtn = $("#confirm-dialog-cancel");
+    const confirmBtn = $("#confirm-dialog-confirm");
+    if (!dialog || !titleEl || !messageEl || !cancelBtn || !confirmBtn) {
+      resolve(false);
+      return;
+    }
+    const {
+      title = "確認操作",
+      confirmText = "確認",
+      cancelText = "取消",
+      danger = false,
+    } = options;
+    titleEl.textContent = title;
+    messageEl.textContent = message;
+    cancelBtn.textContent = cancelText;
+    confirmBtn.textContent = confirmText;
+    confirmBtn.className = danger
+      ? "btn btn-danger-solid confirm-dialog-confirm"
+      : "btn btn-primary confirm-dialog-confirm";
+    dialog.classList.toggle("is-danger", !!danger);
+    if (mascotEl) {
+      mascotEl.replaceChildren(mascotNode(danger ? "frog" : "rabbit", "mascot-confirm"));
+    }
+    const previouslyFocused = document.activeElement;
+    let settled = false;
+    const cleanup = () => {
+      cancelBtn.removeEventListener("click", onCancel);
+      confirmBtn.removeEventListener("click", onConfirm);
+      dialog.removeEventListener("click", onBackdrop);
+      dialog.removeEventListener("cancel", onCancelEvent);
+      dialog.removeEventListener("close", onClose);
+    };
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (dialog.open) dialog.close();
+      if (previouslyFocused && typeof previouslyFocused.focus === "function") {
+        previouslyFocused.focus({ preventScroll: true });
+      }
+      resolve(value);
+    };
+    const onCancel = () => finish(false);
+    const onConfirm = () => finish(true);
+    const onBackdrop = (event) => {
+      if (event.target === dialog) finish(false);
+    };
+    const onCancelEvent = (event) => {
+      event.preventDefault();
+      finish(false);
+    };
+    const onClose = () => finish(false);
+    cancelBtn.addEventListener("click", onCancel);
+    confirmBtn.addEventListener("click", onConfirm);
+    dialog.addEventListener("click", onBackdrop);
+    dialog.addEventListener("cancel", onCancelEvent);
+    dialog.addEventListener("close", onClose);
+    dialog.showModal();
+    // 預設 focus 取消掣，防手滑㩒錯刪除
+    requestAnimationFrame(() => cancelBtn.focus({ preventScroll: true }));
+  });
+  const result = confirmDialogQueue.then(run, run);
+  confirmDialogQueue = result.then(() => {}, () => {});
+  return result;
+}
+
 // ---------- 錯誤訊息（簡短提示） ----------
 function errorCode(err) {
   return String(err?.code || err?.name || "").toLowerCase();
@@ -851,8 +927,9 @@ function renderSyncBar() {
     bar.append(el("span", "sync-pill warn", "示範模式：資料只存喺呢部機，未同步"));
     const reset = el("button", "btn btn-small btn-ghost-light", "重設示範資料");
     reset.type = "button";
-    reset.addEventListener("click", () => {
-      if (!confirm("重設示範資料？會回復做大阪示範旅程。")) return;
+    reset.addEventListener("click", async () => {
+      if (!await confirmDialog("重設示範資料？會回復做大阪示範旅程。",
+        { title: "重設示範資料", confirmText: "重設", danger: true })) return;
       demoStore.reset();
       demoDB = demoStore.load();
       state.trips = demoDB.trips.map(stripTripData);
@@ -1298,7 +1375,8 @@ function bookingCard(booking) {
   card.append(actionButtons(
     () => openBookingDialog(booking),
     async () => {
-      if (!confirm(`刪除預訂「${booking.title}」？`)) return;
+      if (!await confirmDialog(`刪除預訂「${booking.title}」？`,
+        { title: "刪除預訂", confirmText: "刪除", danger: true })) return;
       try { await store.deleteDoc("bookings", booking.id); toast("已刪除"); }
       catch (err) { showErrorToast(err, "刪除預訂"); }
     },
@@ -1492,7 +1570,8 @@ function itemCard(itemData) {
   const delBtn = el("button", "btn btn-small btn-danger", "刪除");
   delBtn.type = "button";
   delBtn.addEventListener("click", async () => {
-    if (!confirm(`刪除「${itemData.title}」？`)) return;
+    if (!await confirmDialog(`刪除「${itemData.title}」？`,
+      { title: "刪除行程", confirmText: "刪除", danger: true })) return;
     try { await store.deleteDoc("items", itemData.id); toast("已刪除"); }
     catch (err) { showErrorToast(err, "刪除行程"); }
   });
@@ -1514,7 +1593,8 @@ function renderItinerary(app) {
     const seedBtn = el("button", "btn btn-primary", "載入建議行程");
     seedBtn.type = "button";
     seedBtn.addEventListener("click", async () => {
-      if (!confirm("載入建議行程？載入後可以逐項編輯或刪除。")) return;
+      if (!await confirmDialog("載入建議行程？載入後可以逐項編輯或刪除。",
+        { title: "載入建議行程", confirmText: "載入" })) return;
       seedBtn.disabled = true;
       seedBtn.textContent = "載入緊…";
       try { await store.seedOsaka(); toast("建議行程已載入", "success"); }
@@ -1622,7 +1702,8 @@ function renderPlaces(app) {
     const delBtn = el("button", "btn btn-small btn-danger", "刪除");
     delBtn.type = "button";
     delBtn.addEventListener("click", async () => {
-      if (!confirm(`刪除景點「${place.name}」？`)) return;
+      if (!await confirmDialog(`刪除景點「${place.name}」？`,
+        { title: "刪除景點", confirmText: "刪除", danger: true })) return;
       try { await store.deleteDoc("places", place.id); toast("已刪除"); }
       catch (err) { showErrorToast(err, "刪除景點"); }
     });
@@ -1759,7 +1840,8 @@ function renderExpenses(app) {
     body.append(actionButtons(
       () => openExpenseDialog(exp),
       async () => {
-        if (!confirm(`刪除開支「${exp.title}」？`)) return;
+        if (!await confirmDialog(`刪除開支「${exp.title}」？`,
+          { title: "刪除開支", confirmText: "刪除", danger: true })) return;
         try { await store.deleteDoc("expenses", exp.id); toast("已刪除"); }
         catch (err) { showErrorToast(err, "刪除開支"); }
       },
@@ -1852,7 +1934,8 @@ function renderChecklist(app) {
       const delBtn = el("button", "btn btn-small btn-danger", "刪除");
       delBtn.type = "button";
       delBtn.addEventListener("click", async () => {
-        if (!confirm(`刪除清單項目「${entry.label}」？`)) return;
+        if (!await confirmDialog(`刪除清單項目「${entry.label}」？`,
+          { title: "刪除清單項目", confirmText: "刪除", danger: true })) return;
         const previousChecklist = state.checklistItems;
         state.checklistItems = state.checklistItems.filter((c) => c.id !== entry.id);
         try { await store.saveChecklist(); renderTripBody(); toast("已刪除", "success"); }
@@ -1936,7 +2019,8 @@ function renderMembers(app) {
       genBtn.type = "button";
       genBtn.addEventListener("click", async () => {
         if (state.inviteCode &&
-            !confirm("更換邀請碼？舊碼會即刻失效，未加入嘅人要用新碼；已加入嘅成員唔受影響。")) return;
+            !await confirmDialog("更換邀請碼？舊碼會即刻失效，未加入嘅人要用新碼；已加入嘅成員唔受影響。",
+              { title: "更換邀請碼", confirmText: "更換" })) return;
         const code = generateInviteCode();
         genBtn.disabled = true;
         genBtn.textContent = "產生緊…";
@@ -1995,7 +2079,8 @@ function renderMembers(app) {
       const kick = el("button", "btn btn-small btn-danger", "移除");
       kick.type = "button";
       kick.addEventListener("click", async () => {
-        if (!confirm(`移除「${memberLabel(member)}」？佢會即刻冇得再入嚟睇同改呢個旅程。`)) return;
+        if (!await confirmDialog(`移除「${memberLabel(member)}」？佢會即刻冇得再入嚟睇同改呢個旅程。`,
+          { title: "移除成員", confirmText: "移除", danger: true })) return;
         kick.disabled = true;
         kick.textContent = "移除緊…";
         try {
@@ -2018,7 +2103,8 @@ function renderMembers(app) {
     const leave = el("button", "btn btn-small", "退出呢個旅程");
     leave.type = "button";
     leave.addEventListener("click", async () => {
-      if (!confirm("退出旅程？你會冇得再入嚟，要再入就要問擁有人攞邀請碼。")) return;
+      if (!await confirmDialog("退出旅程？你會冇得再入嚟，要再入就要問擁有人攞邀請碼。",
+        { title: "退出旅程", confirmText: "退出", danger: true })) return;
       try {
         await fb.deleteDoc(tripDocRef("members", state.user.uid));
         toast("已退出旅程");
@@ -2038,9 +2124,11 @@ function renderMembers(app) {
     archiveBtn.type = "button";
     archiveBtn.addEventListener("click", async () => {
       const next = !state.trip.archived;
-      if (!confirm(next
+      if (!await confirmDialog(next
         ? "封存呢個旅程？資料唔會刪，會搬去首頁「已封存」區。"
-        : "取消封存，搬返去「我的旅程」？")) return;
+        : "取消封存，搬返去「我的旅程」？",
+        { title: next ? "封存旅程" : "取消封存",
+          confirmText: next ? "封存" : "取消封存" })) return;
       try {
         await updateTripMeta({ archived: next });
         toast(next ? "已封存" : "已取消封存");
@@ -2661,9 +2749,10 @@ function bindForms() {
     if (!trip || deletingTrip) return;
     if ($("#delete-trip-confirm-title").value.trim() !==
         (trip.title || "").trim()) return;
-    if (!confirm(
+    if (!await confirmDialog(
       `最後確認：永久刪除「${trip.title}」成個旅程？\n` +
-      "行程、記帳、景點、預訂、清單、成員同邀請碼會全部消失，冇得復原。")) return;
+      "行程、記帳、景點、預訂、清單、成員同邀請碼會全部消失，冇得復原。",
+      { title: "最後確認", confirmText: "永久刪除", danger: true })) return;
     const dialog = $("#delete-trip-dialog");
     const form = event.target;
     const confirmBtn = $("#delete-trip-confirm");

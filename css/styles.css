@@ -1481,3 +1481,53 @@ input:focus, select:focus, textarea:focus { outline-color: var(--sky-deep); bord
   border-radius: 18px; padding: .6rem 1rem; margin-bottom: 1rem;
   font-weight: 700; color: var(--ink);
 }
+
+
+/* App 自己嘅確認彈窗（取代瀏覽器原生確認框） */
+.confirm-dialog {
+  width: min(92vw, 430px);
+  border: 3px solid var(--sky);
+  border-radius: 28px;
+  background:
+    radial-gradient(circle, rgba(255,255,255,.8) 2px, transparent 2.5px) 0 0 / 30px 30px,
+    linear-gradient(180deg, var(--sky-soft), var(--paper) 150px);
+  color: var(--ink);
+  padding: 1.35rem 1.35rem 1.2rem;
+  box-shadow: 0 18px 44px rgba(21, 94, 148, .30);
+}
+.confirm-dialog::backdrop {
+  background: rgba(13, 51, 84, .48);
+  backdrop-filter: blur(2px);
+}
+.confirm-dialog.is-danger { border-color: #f3a6ad; }
+.confirm-dialog-body {
+  display: flex; flex-direction: column; align-items: center;
+  text-align: center; gap: .35rem;
+}
+.confirm-dialog-mascot { display: block; line-height: 0; }
+.mascot-confirm { width: 76px; }
+.confirm-dialog h2 { margin: .2rem 0 0; font-size: 1.3rem; }
+.confirm-dialog-message {
+  margin: .25rem 0 .5rem;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.confirm-dialog-actions {
+  width: 100%; justify-content: center; margin-top: .55rem;
+}
+.confirm-dialog-actions .btn { min-width: 7.5rem; min-height: 2.9rem; }
+@media (prefers-color-scheme: dark) {
+  .confirm-dialog {
+    background:
+      radial-gradient(circle, rgba(168,220,255,.14) 2px, transparent 2.5px) 0 0 / 30px 30px,
+      linear-gradient(180deg, #1b3a5c, var(--paper) 150px);
+    box-shadow: 0 18px 44px rgba(0,0,0,.55);
+  }
+  .confirm-dialog::backdrop { background: rgba(3, 16, 32, .62); }
+  .confirm-dialog.is-danger { border-color: #a34a56; }
+}
+@media (max-width: 560px) {
+  .confirm-dialog { width: calc(100vw - 1.5rem); padding: 1.1rem 1rem 1rem; }
+  .confirm-dialog-actions .btn { flex: 1 1 0; min-width: 0; }
+}
