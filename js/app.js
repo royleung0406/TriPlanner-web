@@ -305,6 +305,9 @@ const state = {
   checklistItems: [],    // [{ id, label, category, done }]
   checklistLoaded: false,
   selectedDay: "all",
+  expenseFilter: "all", // all | unpaid | paid
+  fx: null,            // { market:{}, fetchedAt, marketDate, error }
+  fxLoading: false,
   tab: "overview",
   legacyTripDeleted: false,
   syncError: null,
@@ -1727,11 +1730,15 @@ function expenseParticipants(exp) {
   if (exp.split === "女朋友全付") return ["女朋友"];
   return ["Ho", "女朋友"];
 }
+function expenseSettled(exp) {
+  return exp.settled === true; // 舊紀錄冇 settled 欄位 = 未俾
+}
 function balancesFor(expenses, currency) {
   const balances = new Map();
   const add = (name, delta) => balances.set(name, (balances.get(name) || 0) + delta);
   for (const e of expenses) {
     if (e.currency !== currency) continue;
+    if (expenseSettled(e)) continue; // 已俾唔再入結算
     const amount = Number(e.amount) || 0;
     const participants = expenseParticipants(e);
     add(expensePayerName(e), amount);
@@ -1768,48 +1775,422 @@ function settlementSuggestions(expenses, currency) {
   return suggestions;
 }
 
+
+// ---------- 匯率（外幣轉港幣） ----------
+// Ho 指定參考 TTRate（hk.ttrate.com）各找換店／銀行價嘅中間價位。
+// 實測：TTRate 頁面有 botcheck 跳轉、回應冇 CORS header、冇公開 API，
+// GitHub Pages 嘅瀏覽器 fetch 唔到佢啲價（唔繞過 bot 保護、唔用 proxy 刮）。
+// 所以自動匯率用市場中間價（open.er-api.com，CORS *），介面清楚標明
+// 「市場中間價（TTRate 暫時攞唔到）」，附 TTRate 連結俾 Ho 核對；
+// Ho 可喺 TTRate 睇幾間商戶賣出價，貼入自訂欄（逗號分隔），
+// 程式用 medianOfRates 計中間價位存做自訂匯率，優先於自動來源。
+const TTRATE_PAGE = "https://hk.ttrate.com/zh_hk/";
+const MARKET_FX_URL = "https://open.er-api.com/v6/latest/HKD";
+const FX_CACHE_KEY = "triplanner-fx-v2";
+const FX_MANUAL_KEY = "triplanner-fx-manual-v1";
+const FX_MAX_AGE_MS = 6 * 60 * 60 * 1000;
+
+// 商戶價中間價位：entries [{sell, buy, updatedAt}]，HKD/1單位。
+// 剔走零/負數、超過 48 小時未更新、偏離初步中位數逾 20% 嘅異常值；
+// 用賣出價（買外幣要俾嘅價），冇賣出價就用買賣中間價。
+function medianOfRates(entries, now = Date.now()) {
+  const values = [];
+  for (const e of entries || []) {
+    const sell = Number(e?.sell), buy = Number(e?.buy);
+    const v = sell > 0 ? sell : (buy > 0 ? buy : 0);
+    if (!(v > 0)) continue;
+    if (e.updatedAt && now - Number(e.updatedAt) > 48 * 60 * 60 * 1000) continue;
+    values.push(v);
+  }
+  if (values.length === 0) return null;
+  const median = (arr) => {
+    const a = [...arr].sort((x, y) => x - y);
+    const m = Math.floor(a.length / 2);
+    return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+  };
+  const first = median(values);
+  const clean = values.filter((v) => Math.abs(v - first) / first <= 0.2);
+  return { rate: median(clean.length ? clean : values), count: (clean.length ? clean : values).length };
+}
+
+function fxManualRates() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FX_MANUAL_KEY) || "{}");
+    const out = {};
+    for (const [ccy, rate] of Object.entries(raw)) {
+      const n = Number(rate);
+      if (CURRENCIES.includes(ccy) && ccy !== "HKD" && n > 0) out[ccy] = n;
+    }
+    return out;
+  } catch { return {}; }
+}
+function fxSaveManual(ccy, rate) {
+  const manual = fxManualRates();
+  if (rate > 0) manual[ccy] = rate; else delete manual[ccy];
+  try { localStorage.setItem(FX_MANUAL_KEY, JSON.stringify(manual)); } catch {}
+}
+// 回傳 { rate: HKD/1單位, source: "manual"|"market", date } 或 null
+function fxRateFor(ccy) {
+  if (ccy === "HKD") return { rate: 1, source: "hkd", date: "" };
+  const manual = fxManualRates();
+  if (manual[ccy]) return { rate: manual[ccy], source: "manual", date: "" };
+  const fx = state.fx;
+  if (fx?.market?.[ccy]?.rate > 0) {
+    return { rate: fx.market[ccy].rate, source: "market", date: fx.marketDate || "" };
+  }
+  return null;
+}
+function fxSourceLabel(source) {
+  return source === "manual" ? "自訂匯率（TTRate 中間價位）"
+    : source === "market" ? "市場中間價（TTRate 暫時攞唔到）" : "";
+}
+function toHKD(amount, ccy) {
+  const r = fxRateFor(ccy);
+  return r ? (Number(amount) || 0) * r.rate : null;
+}
+function fmtHKD(amount) {
+  return "約 HK$" + Math.round(amount).toLocaleString("zh-Hant");
+}
+function fmtRate(rate) {
+  return rate >= 1 ? rate.toFixed(4) : rate.toPrecision(4);
+}
+async function loadFxRates(force = false) {
+  if (state.fxLoading) return;
+  if (!force && state.fx && Date.now() - state.fx.fetchedAt < FX_MAX_AGE_MS) return;
+  if (!force && !state.fx) {
+    try {
+      const cached = JSON.parse(localStorage.getItem(FX_CACHE_KEY) || "null");
+      if (cached?.fetchedAt) {
+        state.fx = cached;
+        if (Date.now() - cached.fetchedAt < FX_MAX_AGE_MS) return;
+      }
+    } catch {}
+  }
+  state.fxLoading = true;
+  const prev = state.fx;
+  const next = { market: prev?.market || {},
+    marketDate: prev?.marketDate || "",
+    fetchedAt: Date.now(), error: "" };
+  let okAny = false;
+  try {
+    const res = await fetch(MARKET_FX_URL);
+    if (!res.ok) throw new Error("market " + res.status);
+    const data = await res.json();
+    for (const ccy of CURRENCIES) {
+      if (ccy === "HKD") continue;
+      const per = Number(data.rates?.[ccy]);
+      if (per > 0) next.market[ccy] = { rate: 1 / per };
+    }
+    next.marketDate = (data.time_last_update_utc || "").slice(0, 16);
+    if (Object.keys(next.market).length > 0) okAny = true;
+  } catch (err) { console.warn("[fx] market failed", err); }
+  if (!okAny && !prev) next.error = "匯率暫時攞唔到";
+  state.fx = next;
+  state.fxLoading = false;
+  try { localStorage.setItem(FX_CACHE_KEY, JSON.stringify(next)); } catch {}
+  if (state.view === "trip" && state.tab === "expenses") renderTripBody();
+}
+
+// 每個人總開支：俾咗幾多 / 應分幾多 / 淨額（全部 + 未俾），原幣明細 + 港幣總數
+function perPersonTotals(expenses) {
+  const people = new Map();
+  const ensure = (name) => {
+    if (!people.has(name)) {
+      people.set(name, { name, paid: {}, share: {}, paidUnpaid: {}, shareUnpaid: {} });
+    }
+    return people.get(name);
+  };
+  const add = (obj, ccy, v) => { obj[ccy] = (obj[ccy] || 0) + v; };
+  for (const name of memberNames()) ensure(name);
+  for (const e of expenses) {
+    const amount = Number(e.amount) || 0;
+    const payer = ensure(expensePayerName(e));
+    add(payer.paid, e.currency, amount);
+    if (!expenseSettled(e)) add(payer.paidUnpaid, e.currency, amount);
+    const participants = expenseParticipants(e);
+    for (const name of participants) {
+      const person = ensure(name);
+      add(person.share, e.currency, amount / participants.length);
+      if (!expenseSettled(e)) add(person.shareUnpaid, e.currency, amount / participants.length);
+    }
+  }
+  return [...people.values()];
+}
+function hkdTotal(byCurrency) {
+  let total = 0, complete = true;
+  for (const [ccy, amount] of Object.entries(byCurrency)) {
+    const converted = toHKD(amount, ccy);
+    if (converted === null) { if (amount !== 0) complete = false; }
+    else total += converted;
+  }
+  return { total, complete };
+}
+function currencyBreakdownText(byCurrency) {
+  const parts = CURRENCIES
+    .filter((ccy) => Math.abs(byCurrency[ccy] || 0) > 0.004)
+    .map((ccy) => fmtMoney(byCurrency[ccy], ccy));
+  return parts.length > 0 ? parts.join(" + ") : "—";
+}
+
+
+function currenciesPresentOf(expenses) {
+  return CURRENCIES.filter((ccy) => ccy !== "HKD" &&
+    expenses.some((e) => e.currency === ccy));
+}
+function sumByCurrency(list) {
+  const out = {};
+  for (const e of list) out[e.currency] = (out[e.currency] || 0) + (Number(e.amount) || 0);
+  return out;
+}
+function renderHkdSummary(unpaid, paid) {
+  const card = el("article", "card hkd-summary-card");
+  card.append(el("p", "eyebrow", "TOTAL IN HKD"));
+  card.append(el("h2", null, "總開支（港幣換算）"));
+  const all = [...unpaid, ...paid];
+  const rows = [
+    ["全部總開支", sumByCurrency(all)],
+    ["未俾總額", sumByCurrency(unpaid)],
+    ["已俾總額", sumByCurrency(paid)],
+  ];
+  for (const [label, byCcy] of rows) {
+    const { total, complete } = hkdTotal(byCcy);
+    const row = el("div", "hkd-summary-row");
+    row.append(el("span", null, label));
+    row.append(el("strong", null,
+      complete ? fmtHKD(total) : (total > 0 ? fmtHKD(total) + "＋未換算部分" : "匯率暫時攞唔到")));
+    card.append(row);
+    const detail = currencyBreakdownText(byCcy);
+    if (detail !== "—") card.append(el("p", "hkd-summary-detail", detail));
+  }
+  const sources = new Set(currenciesPresentOf(all)
+    .map((ccy) => fxRateFor(ccy)?.source).filter(Boolean));
+  const note = sources.size > 0
+    ? "換算來源：" + [...sources].map(fxSourceLabel).join("、") +
+      "；原幣金額為準，港幣只作參考。"
+    : "匯率暫時攞唔到，暫時只顯示原幣金額；可喺下面匯率面板自訂匯率。";
+  card.append(el("p", "muted fx-note", note));
+  return card;
+}
+function renderPerPerson() {
+  const section = el("section", "per-person-section");
+  section.append(el("p", "eyebrow", "PER PERSON"));
+  section.append(el("h2", "section-title", "每個人總開支"));
+  const grid = el("div", "per-person-grid");
+  for (const person of perPersonTotals(state.expenses)) {
+    const card = el("article", "card per-person-card");
+    const head = el("div", "per-person-head");
+    head.append(el("span", "per-person-avatar", (person.name || "?").slice(0, 1)));
+    head.append(el("strong", "per-person-name", person.name));
+    card.append(head);
+    const netByCcy = {};
+    for (const ccy of CURRENCIES) {
+      const net = (person.paid[ccy] || 0) - (person.share[ccy] || 0);
+      if (Math.abs(net) > 0.004) netByCcy[ccy] = net;
+    }
+    const lines = [
+      ["佢俾咗", person.paid],
+      ["佢應分", person.share],
+      ["淨額（+應收／−應俾）", netByCcy],
+    ];
+    for (const [label, byCcy] of lines) {
+      const { total, complete } = hkdTotal(byCcy);
+      const row = el("div", "per-person-row");
+      row.append(el("span", null, label));
+      row.append(el("strong", null,
+        complete ? fmtHKD(total) : (total !== 0 ? fmtHKD(total) + "＋未換算" : "匯率暫時攞唔到")));
+      card.append(row);
+      card.append(el("p", "per-person-detail", currencyBreakdownText(byCcy)));
+    }
+    const unpaidNet = {};
+    for (const ccy of CURRENCIES) {
+      const net = (person.paidUnpaid[ccy] || 0) - (person.shareUnpaid[ccy] || 0);
+      if (Math.abs(net) > 0.004) unpaidNet[ccy] = net;
+    }
+    const unpaidHkd = hkdTotal(unpaidNet);
+    card.append(el("p", "per-person-unpaid",
+      "未俾淨額：" + (unpaidHkd.complete ? fmtHKD(unpaidHkd.total) : "匯率暫時攞唔到") +
+      "（" + currencyBreakdownText(unpaidNet) + "）"));
+    grid.append(card);
+  }
+  section.append(grid);
+  return section;
+}
+function renderFxPanel(currencies) {
+  const card = el("article", "card fx-panel");
+  const head = el("div", "fx-panel-head");
+  head.append(el("h2", null, "匯率（轉港幣用）"));
+  const refresh = el("button", "btn btn-small", state.fxLoading ? "更新緊…" : "更新匯率");
+  refresh.type = "button";
+  refresh.disabled = state.fxLoading;
+  refresh.addEventListener("click", () => loadFxRates(true));
+  head.append(refresh);
+  card.append(head);
+  if (currencies.length === 0) {
+    card.append(el("p", "muted", "全部開支都係港幣，唔使換算。"));
+    return card;
+  }
+  const manual = fxManualRates();
+  for (const ccy of currencies) {
+    const info = fxRateFor(ccy);
+    const row = el("div", "fx-row");
+    const left = el("div", "fx-row-left");
+    left.append(el("strong", null, ccy));
+    left.append(el("span", "fx-rate-text", info
+      ? `1 ${ccy} = HK$${fmtRate(info.rate)} · ${fxSourceLabel(info.source)}${info.date ? " · " + info.date : ""}`
+      : "匯率暫時攞唔到"));
+    row.append(left);
+    const input = document.createElement("input");
+    input.type = "text";
+    input.inputMode = "decimal";
+    input.className = "fx-manual-input";
+    input.placeholder = "貼 TTRate 幾間賣出價，逗號分隔";
+    input.setAttribute("aria-label", ccy + " 自訂匯率（1 單位兌港幣）");
+    if (manual[ccy]) input.value = manual[ccy];
+    const save = el("button", "btn btn-small", manual[ccy] ? "清除自訂" : "用自訂");
+    save.type = "button";
+    save.addEventListener("click", () => {
+      if (manual[ccy]) { fxSaveManual(ccy, 0); toast(ccy + " 已回復自動匯率", "success"); }
+      else {
+        const nums = input.value.split(/[,，\s]+/).map(Number).filter((n) => n > 0);
+        const med = medianOfRates(nums.map((sell) => ({ sell })));
+        if (!med) { toast("請輸入匯率，例如 JPY 入 0.0485，或者貼幾間商戶價用逗號分隔", "error"); return; }
+        fxSaveManual(ccy, med.rate);
+        toast(ccy + " 已用中間價位 HK$" + fmtRate(med.rate) + "（" + med.count + " 個價）", "success");
+      }
+      renderTripBody();
+    });
+    const controls = el("div", "fx-row-controls");
+    controls.append(input, save);
+    row.append(controls);
+    card.append(row);
+  }
+  const link = el("a", "fx-source-link", "去 TTRate 睇各找換店／銀行價");
+  link.href = TTRATE_PAGE;
+  link.target = "_blank";
+  link.rel = "noopener";
+  card.append(link);
+  card.append(el("p", "muted fx-note",
+    "TTRate 唔俾其他網站直接攞價，自動匯率暫用市場中間價；想用 TTRate 中間價位，開上面連結睇幾間商戶賣出價，貼入自訂欄（逗號分隔），程式會自動計中間價。"));
+  return card;
+}
+
 function renderExpenses(app) {
   app.append(panelHead("記帳", "EXPENSES", "＋ 新增開支",
     () => openExpenseDialog()));
 
   if (state.expenses.length === 0) {
     app.append(emptyState("bear", "未有開支紀錄，㩒「新增開支」開始記帳啦。"));
-  } else {
-    const currenciesPresent = CURRENCIES.filter((currency) =>
-      state.expenses.some((e) => e.currency === currency));
-    const grid = el("div", "summary-grid");
-    for (const currency of currenciesPresent) {
-      const inCurrency = state.expenses.filter((e) => e.currency === currency);
-      const total = inCurrency.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
-      const card = el("article", "summary-card ticket-card piggy-card");
-      card.append(mascotNode("bear", "mascot-piggy"));
-      card.append(stickerNode("coin", "piggy-coin"));
-      card.append(el("p", "eyebrow", currency + " TOTAL"));
-      card.append(el("div", "summary-total", fmtMoney(total, currency)));
-      const suggestions = settlementSuggestions(state.expenses, currency);
-      const settleBox = el("div", "settle");
-      const settleHead = el("strong", "settle-head");
-      settleHead.append(mascotNode("panda", "mascot-settle"),
-        document.createTextNode("結算建議"));
-      settleBox.append(settleHead);
-      if (suggestions.length === 0) {
-        settleBox.append(el("div", null, "啱啱好，唔使俾返"));
-      } else {
-        for (const s of suggestions) {
-          const line = el("div", "settle-line");
-          line.append(el("span", "settle-name", s.from),
-            stickerNode("heart", "settle-arrow"),
-            el("span", "settle-name", s.to),
-            el("strong", "settle-amount", fmtMoney(s.amount, currency)));
-          settleBox.append(line);
+    return;
+  }
+
+  const unpaid = state.expenses.filter((e) => !expenseSettled(e));
+  const paid = state.expenses.filter((e) => expenseSettled(e));
+  const filter = ["all", "unpaid", "paid"].includes(state.expenseFilter)
+    ? state.expenseFilter : "all";
+  const visible = filter === "unpaid" ? unpaid
+    : filter === "paid" ? paid : state.expenses;
+
+  // 篩選分頁：全部 / 未俾 / 已俾（連數量）
+  const tabs = el("div", "expense-filter-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "開支付款狀態篩選");
+  for (const [key, label, count] of [
+    ["all", "全部", state.expenses.length],
+    ["unpaid", "未俾", unpaid.length],
+    ["paid", "已俾", paid.length],
+  ]) {
+    const btn = el("button",
+      "expense-filter-tab" + (filter === key ? " is-active" : "") +
+      (key !== "all" ? " filter-" + key : ""),
+      `${label} ${count}`);
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", filter === key ? "true" : "false");
+    btn.addEventListener("click", () => {
+      state.expenseFilter = key;
+      renderTripBody();
+    });
+    tabs.append(btn);
+  }
+  if (unpaid.length > 0) {
+    const allBtn = el("button", "btn btn-small btn-settle-all",
+      `全部標記已俾（${unpaid.length} 筆）`);
+    allBtn.type = "button";
+    allBtn.addEventListener("click", async () => {
+      if (!await confirmDialog(
+        `將 ${unpaid.length} 筆未俾開支全部標記做已俾？之後結算建議會清零；標錯咗可以逐筆改返未俾。`,
+        { title: "全部標記已俾", confirmText: "全部已俾" })) return;
+      allBtn.disabled = true;
+      allBtn.textContent = "處理緊…";
+      try {
+        for (const exp of unpaid) {
+          await store.updateDoc("expenses", exp.id, { settled: true });
         }
+        toast("全部開支已標記已俾", "success");
+        renderTripBody();
+      } catch (err) {
+        showErrorToast(err, "全部標記已俾");
+        renderTripBody();
       }
-      card.append(settleBox);
+    });
+    tabs.append(allBtn);
+  }
+  app.append(tabs);
+  loadFxRates();
+  app.append(renderHkdSummary(unpaid, paid));
+  app.append(renderPerPerson());
+  app.append(renderFxPanel(currenciesPresentOf(state.expenses)));
+
+  // 每種貨幣摘要：未俾總額行先、已俾次之、結算只計未俾
+  const currenciesPresent = CURRENCIES.filter((currency) =>
+    state.expenses.some((e) => e.currency === currency));
+  const grid = el("div", "summary-grid");
+  for (const currency of currenciesPresent) {
+    const inCurrency = state.expenses.filter((e) => e.currency === currency);
+    const unpaidIn = inCurrency.filter((e) => !expenseSettled(e));
+    const paidIn = inCurrency.filter((e) => expenseSettled(e));
+    const sum = (list) => list.reduce((t, e) => t + (Number(e.amount) || 0), 0);
+    const card = el("article", "summary-card ticket-card piggy-card");
+    card.append(mascotNode("bear", "mascot-piggy"));
+    card.append(stickerNode("coin", "piggy-coin"));
+    card.append(el("p", "eyebrow", currency + " 未俾總額"));
+    card.append(el("div", "summary-total", fmtMoney(sum(unpaidIn), currency)));
+    card.append(el("p", "summary-sub",
+      `已俾 ${fmtMoney(sum(paidIn), currency)} · 全部 ${fmtMoney(sum(inCurrency), currency)}`));
+    const suggestions = settlementSuggestions(state.expenses, currency);
+    const settleBox = el("div", "settle");
+    const settleHead = el("strong", "settle-head");
+    settleHead.append(mascotNode("panda", "mascot-settle"),
+      document.createTextNode("結算建議（只計未俾）"));
+    settleBox.append(settleHead);
+    if (unpaidIn.length === 0) {
+      const done = el("div", "settle-done");
+      done.append(mascotNode("rabbit", "mascot-settle-done"),
+        el("span", null, "全部俾清晒，唔使再結算"));
+      settleBox.append(done);
+    } else if (suggestions.length === 0) {
+      settleBox.append(el("div", null, "啱啱好，唔使俾返"));
+    } else {
+      for (const sg of suggestions) {
+        const line = el("div", "settle-line");
+        line.append(el("span", "settle-name", sg.from),
+          stickerNode("heart", "settle-arrow"),
+          el("span", "settle-name", sg.to),
+          el("strong", "settle-amount", fmtMoney(sg.amount, currency)));
+        settleBox.append(line);
+      }
+    }
+    card.append(settleBox);
+    // 分類總額跟目前篩選，並標明範圍
+    const scopeLabel = filter === "unpaid" ? "未俾" : filter === "paid" ? "已俾" : "全部";
+    const scoped = visible.filter((e) => e.currency === currency);
+    if (scoped.length > 0) {
+      card.append(el("p", "cat-scope", `分類總額（${scopeLabel}）`));
       const rows = el("div", "cat-rows");
       for (const cat of EXPENSE_CATEGORIES) {
-        const catTotal = inCurrency
+        const catTotal = scoped
           .filter((e) => e.category === cat)
-          .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+          .reduce((t, e) => t + (Number(e.amount) || 0), 0);
         if (catTotal === 0) continue;
         const row = el("div", "cat-row");
         row.append(el("span", null, cat),
@@ -1817,19 +2198,31 @@ function renderExpenses(app) {
         rows.append(row);
       }
       card.append(rows);
-      grid.append(card);
     }
-    app.append(grid);
+    grid.append(card);
+  }
+  app.append(grid);
+
+  if (visible.length === 0) {
+    app.append(emptyState(filter === "paid" ? "rabbit" : "panda",
+      filter === "paid" ? "未有已俾開支。" : "冇未俾開支，全部俾清晒。"));
+    return;
   }
 
   const list = el("div", "expense-list");
-  const sorted = [...state.expenses].sort((a, b) =>
+  const sorted = [...visible].sort((a, b) =>
     ((b.date || "") + (b.updatedAt || 0)).localeCompare((a.date || "") + (a.updatedAt || 0)));
   for (const exp of sorted) {
-    const card = el("article", "expense-card");
+    const settled = expenseSettled(exp);
+    const card = el("article", "expense-card" + (settled ? " is-settled" : " is-unpaid"));
     card.append(stickerNode(CATEGORY_ICON[exp.category] || "coin", "expense-icon"));
     const body = el("div", "expense-body");
-    body.append(el("div", "expense-title", exp.title));
+    const titleRow = el("div", "expense-title-row");
+    titleRow.append(el("div", "expense-title", exp.title));
+    titleRow.append(el("span",
+      "settled-stamp " + (settled ? "stamp-paid" : "stamp-unpaid"),
+      settled ? "已俾" : "未俾"));
+    body.append(titleRow);
     const participants = expenseParticipants(exp);
     const splitText = participants.length === 1
       ? `${participants[0]}全付`
@@ -1837,7 +2230,7 @@ function renderExpenses(app) {
     body.append(el("div", "expense-meta",
       `${fmtDateShort(exp.date) || exp.date} · ${exp.category} · ${expensePayerName(exp)}俾 · ${splitText}` +
       (exp.note ? ` · ${exp.note}` : "")));
-    body.append(actionButtons(
+    const actions = actionButtons(
       () => openExpenseDialog(exp),
       async () => {
         if (!await confirmDialog(`刪除開支「${exp.title}」？`,
@@ -1845,8 +2238,33 @@ function renderExpenses(app) {
         try { await store.deleteDoc("expenses", exp.id); toast("已刪除"); }
         catch (err) { showErrorToast(err, "刪除開支"); }
       },
-      exp));
-    card.append(body, el("div", "expense-amount", fmtMoney(exp.amount, exp.currency)));
+      exp);
+    const toggleBtn = el("button",
+      "btn btn-small " + (settled ? "btn-unsettle" : "btn-settle"),
+      settled ? "改返未俾" : "標記已俾");
+    toggleBtn.type = "button";
+    toggleBtn.addEventListener("click", async () => {
+      toggleBtn.disabled = true;
+      toggleBtn.textContent = "處理緊…";
+      try {
+        await store.updateDoc("expenses", exp.id, { settled: !settled });
+        toast(settled ? "已改返未俾" : "已標記已俾", "success");
+        renderTripBody();
+      } catch (err) {
+        showErrorToast(err, settled ? "改返未俾" : "標記已俾");
+        renderTripBody();
+      }
+    });
+    actions.prepend(toggleBtn);
+    body.append(actions);
+    const amountBox = el("div", "expense-amount-box");
+    amountBox.append(el("div", "expense-amount", fmtMoney(exp.amount, exp.currency)));
+    if (exp.currency !== "HKD") {
+      const converted = toHKD(exp.amount, exp.currency);
+      amountBox.append(el("div", "expense-amount-hkd",
+        converted !== null ? "≈ " + fmtHKD(converted).replace("約 ", "") : "匯率暫時攞唔到"));
+    }
+    card.append(body, amountBox);
     list.append(card);
   }
   app.append(list);
@@ -2720,6 +3138,7 @@ function openExpenseDialog(existing = null) {
     box.append(label);
   }
   form.note.value = existing?.note || "";
+  form.settled.value = expenseSettled(existing || {}) ? "paid" : "unpaid";
   $("#expense-dialog").showModal();
   form.title.focus();
 }
@@ -3023,6 +3442,7 @@ function bindForms() {
       amount: Number(f.amount.value), currency: f.currency.value,
       category: f.category.value, payerName: f.payer.value,
       participants, note: f.note.value.trim(),
+      settled: f.settled.value === "paid",
     };
     if (!data.title || !(data.amount >= 0)) {
       setFormError(f, "請填開支項目同正確金額。", "儲存開支");

@@ -1531,3 +1531,122 @@ input:focus, select:focus, textarea:focus { outline-color: var(--sky-deep); bord
   .confirm-dialog { width: calc(100vw - 1.5rem); padding: 1.1rem 1rem 1rem; }
   .confirm-dialog-actions .btn { flex: 1 1 0; min-width: 0; }
 }
+
+/* ---------- 記帳：已俾／未俾 ---------- */
+.expense-filter-tabs {
+  display: flex; flex-wrap: wrap; gap: .5rem; align-items: center;
+  margin: .2rem 0 1rem;
+}
+.expense-filter-tab {
+  border: 2px solid #bfe0f5; background: #fff; color: #17679e;
+  border-radius: 999px; padding: .42rem 1.05rem;
+  font: inherit; font-weight: 800; cursor: pointer;
+  box-shadow: 0 3px 0 rgba(31,127,193,.22);
+  transition: transform .12s ease, background .12s ease;
+}
+.expense-filter-tab:hover { transform: translateY(-1px); }
+.expense-filter-tab.is-active {
+  background: linear-gradient(180deg, #5ab5f0, #1f8ad6);
+  border-color: #1f8ad6; color: #fff;
+}
+.expense-filter-tab.filter-unpaid.is-active {
+  background: linear-gradient(180deg, #ffc46b, #f09a1f);
+  border-color: #e08a00;
+}
+.expense-filter-tab.filter-paid.is-active {
+  background: linear-gradient(180deg, #6fce8e, #2ea35c);
+  border-color: #2ea35c;
+}
+.btn-settle-all { margin-left: auto; }
+.summary-sub { margin: .15rem 0 0; color: var(--muted); font-weight: 700; font-size: .92rem; }
+.cat-scope { margin: .8rem 0 .1rem; font-weight: 800; font-size: .9rem; color: var(--muted); }
+.settle-done { display: flex; align-items: center; gap: .45rem; }
+.mascot-settle-done { width: 40px; }
+.expense-title-row {
+  display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;
+}
+.settled-stamp {
+  flex: none; font-size: .8rem; font-weight: 900; letter-spacing: .06em;
+  border: 2px solid currentColor; border-radius: 999px;
+  padding: .08rem .65rem; transform: rotate(-3deg);
+  background: #fff;
+}
+.stamp-unpaid { color: #b87700; background: #fff6e0; }
+.stamp-paid { color: #1e7d46; background: #e8f8ee; }
+.expense-card.is-settled { opacity: .72; }
+.expense-card.is-settled .expense-title,
+.expense-card.is-settled .expense-amount {
+  color: var(--muted); text-decoration: line-through;
+  text-decoration-thickness: 2px; text-decoration-color: rgba(46,163,92,.55);
+}
+.btn-settle {
+  background: linear-gradient(180deg, #6fce8e, #2ea35c);
+  border-color: #2ea35c; color: #fff; font-weight: 800;
+}
+.btn-unsettle {
+  background: #fff6e0; border-color: #f0c46b; color: #96690f; font-weight: 800;
+}
+@media (prefers-color-scheme: dark) {
+  .expense-filter-tab { background: var(--paper); border-color: #2c5a80; color: #a8dcff; }
+  .settled-stamp { background: rgba(20,40,60,.85); }
+  .stamp-unpaid { color: #ffcf7a; }
+  .stamp-paid { color: #7fe0a8; }
+  .btn-unsettle { background: #3d3120; color: #ffcf7a; border-color: #8a6a2a; }
+}
+@media (max-width: 560px) {
+  .btn-settle-all { margin-left: 0; }
+  .expense-filter-tab { padding: .42rem .85rem; }
+}
+
+/* 每人總開支 + 港幣換算 + 匯率面板 */
+.hkd-summary-card, .fx-panel { margin-bottom: 1rem; }
+.hkd-summary-row, .per-person-row {
+  display: flex; justify-content: space-between; gap: 1rem;
+  padding: .35rem 0; border-bottom: 1.5px dotted #cfe8f7;
+}
+.hkd-summary-row strong, .per-person-row strong { color: #17679e; white-space: nowrap; }
+.hkd-summary-detail, .per-person-detail {
+  margin: .1rem 0 .35rem; color: var(--muted); font-size: .88rem; font-weight: 700;
+}
+.fx-note { font-size: .88rem; }
+.per-person-section { margin-bottom: 1rem; }
+.per-person-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: .9rem;
+}
+.per-person-card { margin-bottom: 0; }
+.per-person-head { display: flex; align-items: center; gap: .6rem; margin-bottom: .4rem; }
+.per-person-avatar {
+  width: 38px; height: 38px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: linear-gradient(180deg, #5ab5f0, #1f8ad6); color: #fff;
+  font-weight: 900; border: 2px solid #fff; box-shadow: 0 3px 0 rgba(31,127,193,.3);
+}
+.per-person-name { font-size: 1.08rem; }
+.per-person-unpaid {
+  margin: .5rem 0 0; padding: .45rem .7rem; border-radius: 12px;
+  background: #fff6e0; color: #96690f; font-weight: 800; font-size: .9rem;
+}
+.fx-panel-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+}
+.fx-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .8rem; flex-wrap: wrap; padding: .55rem 0;
+  border-bottom: 1.5px dotted #cfe8f7;
+}
+.fx-row-left { display: flex; flex-direction: column; }
+.fx-rate-text { color: var(--muted); font-weight: 700; font-size: .9rem; }
+.fx-row-controls { display: flex; gap: .45rem; align-items: center; }
+.fx-manual-input {
+  width: 170px; max-width: 52vw; padding: .45rem .7rem; border-radius: 999px;
+  border: 2px solid #bfe0f5; font: inherit; font-weight: 700; background: #fff; color: var(--ink);
+}
+.fx-source-link { display: inline-block; margin-top: .7rem; font-weight: 800; color: #17679e; }
+.expense-amount-box { text-align: right; flex: none; }
+.expense-amount-hkd { color: var(--muted); font-weight: 800; font-size: .88rem; }
+@media (prefers-color-scheme: dark) {
+  .hkd-summary-row strong, .per-person-row strong, .fx-source-link { color: #a8dcff; }
+  .hkd-summary-row, .per-person-row, .fx-row { border-bottom-color: #2c5a80; }
+  .per-person-unpaid { background: #3d3120; color: #ffcf7a; }
+  .fx-manual-input { background: var(--paper); border-color: #2c5a80; }
+}

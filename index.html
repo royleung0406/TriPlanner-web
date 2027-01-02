@@ -180,6 +180,12 @@
       <div id="participant-options" class="participant-options"></div>
       <small class="muted">預設全部成員；邊個冇份就取消剔選。只剔一個人即係嗰個人全付。</small>
     </fieldset>
+    <label>付款狀態
+      <select name="settled">
+        <option value="unpaid">未俾（未結算）</option>
+        <option value="paid">已俾（已結清）</option>
+      </select>
+    </label>
     <label>備註 <input type="text" name="note" maxlength="200" placeholder="可留空"></label>
     <div class="form-error" role="alert" aria-live="assertive" hidden></div>
     <div class="dialog-actions">
